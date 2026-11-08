@@ -218,7 +218,8 @@ async fn open_session(snapshot: &mut Snapshot) -> Option<Session> {
 
 struct Session {
     connection: Connection,
-    signals: SelectAll<MessageStream>,
+    signals: mpsc::UnboundedReceiver<UnitSignal>,
+    signal_task: JoinHandle<()>,
     links: LinkMonitor,
     unit_paths: HashMap<String, String>,
 }
@@ -226,20 +227,25 @@ struct Session {
 impl Session {
     async fn connect() -> Result<Self> {
         let connection = systemd::connect().await?;
-        let mut signals = SelectAll::new();
+        let mut streams = SelectAll::new();
         for (interface, member) in [
             (systemd::MANAGER_SIGNAL_INTERFACE, "UnitNew"),
             (systemd::MANAGER_SIGNAL_INTERFACE, "UnitRemoved"),
             (systemd::PROPERTIES_INTERFACE, "PropertiesChanged"),
         ] {
-            signals.push(signal_stream(&connection, interface, member).await?);
+            streams.push(signal_stream(&connection, interface, member).await?);
         }
         // Rules first, then Subscribe: the bus only forwards a broadcast signal
         // to connections holding a matching rule, and systemd only emits unit
         // signals to clients that called Subscribe.
         systemd::subscribe(&connection).await?;
+        // zbus stops reading the bus socket once a signal queue fills, and our
+        // method calls then wait on replies stuck behind it: drain the queues here.
+        let (signal_tx, signals) = mpsc::unbounded_channel();
+        let signal_task = tokio::spawn(drain_signals(streams, signal_tx));
         Ok(Self {
             signals,
+            signal_task,
             links: LinkMonitor::new()?,
             unit_paths: HashMap::new(),
             connection,
@@ -271,9 +277,9 @@ impl Session {
     async fn next_event(&mut self) -> Result<EngineEvent> {
         loop {
             tokio::select! {
-                message = self.signals.next() => {
-                    let Some(message) = message else { bail!("D-Bus connection closed") };
-                    if let Some(event) = self.translate(message?).await? {
+                signal = self.signals.recv() => {
+                    let Some(signal) = signal else { bail!("systemd signal stream closed") };
+                    if let Some(event) = self.translate(signal).await? {
                         return Ok(event);
                     }
                 }
@@ -282,10 +288,7 @@ impl Session {
         }
     }
 
-    async fn translate(&mut self, message: Message) -> Result<Option<EngineEvent>> {
-        let Some(signal) = parse_unit_signal(&message)? else {
-            return Ok(None);
-        };
+    async fn translate(&mut self, signal: UnitSignal) -> Result<Option<EngineEvent>> {
         match signal {
             UnitSignal::Created { name, path } => {
                 if !systemd::is_tunnel_unit(&name) {
@@ -313,6 +316,26 @@ impl Session {
                     ActiveStateProperty::Unrelated => Ok(None),
                 }
             }
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.signal_task.abort();
+    }
+}
+
+async fn drain_signals(
+    mut streams: SelectAll<MessageStream>,
+    signals: mpsc::UnboundedSender<UnitSignal>,
+) {
+    while let Some(message) = streams.next().await {
+        let Ok(message) = message else { break };
+        if let Ok(Some(signal)) = parse_unit_signal(&message)
+            && signals.send(signal).is_err()
+        {
+            break;
         }
     }
 }
