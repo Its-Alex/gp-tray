@@ -3,9 +3,8 @@
 # GlobalProtect runs a single tunnel; the tray lets you switch between these
 # one at a time.
 #
-# A portal may declare gateways after '|' (comma-separated). They show up as
-# a submenu in the tray — pick one, or "Auto (fastest)" to let the server
-# decide. Gateway names must match what the portal reports (spaces allowed).
+# Gateways are not listed here: "Fetch gateways…" in each portal's submenu
+# asks the portal for them.
 
-Work VPN      = portal.example.com | US-East, EU-Frankfurt
+Work VPN      = portal.example.com
 Secondary VPN = vpn2.example.com

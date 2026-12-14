@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use ksni::menu::{MenuItem, StandardItem, SubMenu};
@@ -6,18 +7,25 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::config::PortalConfig;
 use crate::engine::VpnState;
+use crate::gateways::{self, FetchedGateways};
 use crate::paths::Paths;
-use crate::state_files::{self, LastGateways};
+use crate::state_files::{self, RecentGateways};
 
 const ICON_CONNECTED: &str = "gp-tray-connected";
 const ICON_CONNECTING: &str = "gp-tray-connecting";
 const ICON_DISCONNECTED: &str = "gp-tray-disconnected";
+
+const AUTO_GATEWAY_LABEL: &str = "Auto (portal priority)";
+const RECENT_GATEWAYS_SHOWN: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
     Connect {
         portal: String,
         gateway: Option<String>,
+    },
+    FetchGateways {
+        portal: String,
     },
     Disconnect,
     OpenLog,
@@ -37,17 +45,26 @@ struct View {
     state: VpnState,
     active_portal: String,
     active_gateway: String,
-    remembered_gateways: LastGateways,
+    recent_gateways: RecentGateways,
+    fetched_gateways: FetchedGateways,
+    fetching: HashSet<String>,
     config: PortalConfig,
 }
 
 impl View {
-    fn read(state: VpnState, config: PortalConfig, paths: &Paths) -> Self {
+    fn read(
+        state: VpnState,
+        config: PortalConfig,
+        fetching: HashSet<String>,
+        paths: &Paths,
+    ) -> Self {
         Self {
             state,
             active_portal: state_files::read_active(paths),
             active_gateway: state_files::read_active_gateway(paths),
-            remembered_gateways: state_files::read_last_gateways(paths),
+            recent_gateways: state_files::read_recent_gateways(paths),
+            fetched_gateways: gateways::read(paths),
+            fetching,
             config,
         }
     }
@@ -76,7 +93,11 @@ impl View {
         if self.active_gateway.is_empty() {
             String::new()
         } else {
-            format!(" ({})", self.active_gateway)
+            format!(
+                " ({})",
+                self.fetched_gateways
+                    .display_name(&self.active_portal, &self.active_gateway)
+            )
         }
     }
 
@@ -134,20 +155,19 @@ impl View {
         }
     }
 
-    fn portal_enabled(&self, host: &str, has_gateways: bool) -> bool {
-        !self.on_this_portal(host) || has_gateways
-    }
-
     fn gateway_mark(&self, host: &str) -> &str {
         if self.on_this_portal(host) {
             &self.active_gateway
         } else {
-            self.remembered_gateways.get(host)
+            self.recent_gateways.last(host)
         }
     }
 
     fn gateway_label(&self, host: &str, gateway: Option<&str>) -> String {
-        let base = gateway.unwrap_or("Auto (fastest)");
+        let base = match gateway {
+            Some(gateway) => self.fetched_gateways.display_name(host, gateway),
+            None => AUTO_GATEWAY_LABEL,
+        };
         if gateway.unwrap_or("") == self.gateway_mark(host) {
             format!("✓ {base}")
         } else {
@@ -157,6 +177,25 @@ impl View {
 
     fn gateway_enabled(&self, host: &str, gateway: Option<&str>) -> bool {
         !(self.on_this_portal(host) && gateway.unwrap_or("") == self.gateway_mark(host))
+    }
+
+    fn recent_gateways(&self, host: &str) -> Vec<&str> {
+        self.recent_gateways
+            .recent(host)
+            .take(RECENT_GATEWAYS_SHOWN)
+            .collect()
+    }
+
+    fn fetching(&self, host: &str) -> bool {
+        self.fetching.contains(host)
+    }
+
+    fn fetch_label(&self, host: &str) -> &'static str {
+        if self.fetching(host) {
+            "Fetching gateways…"
+        } else {
+            "Fetch gateways…"
+        }
     }
 
     fn disconnect_enabled(&self) -> bool {
@@ -169,6 +208,7 @@ pub struct TrayApp {
     config: PortalConfig,
     paths: Paths,
     icon_theme_path: String,
+    fetching: HashSet<String>,
     commands: UnboundedSender<TrayCommand>,
 }
 
@@ -186,6 +226,7 @@ impl TrayApp {
                 config,
                 paths,
                 icon_theme_path,
+                fetching: HashSet::new(),
                 commands,
             },
             receiver,
@@ -196,8 +237,22 @@ impl TrayApp {
         self.state = state;
     }
 
+    /// Returns false when a fetch for this portal is already running.
+    pub fn start_fetching(&mut self, portal: &str) -> bool {
+        self.fetching.insert(portal.to_owned())
+    }
+
+    pub fn finish_fetching(&mut self, portal: &str) {
+        self.fetching.remove(portal);
+    }
+
     fn view(&self) -> View {
-        View::read(self.state, self.config.clone(), &self.paths)
+        View::read(
+            self.state,
+            self.config.clone(),
+            self.fetching.clone(),
+            &self.paths,
+        )
     }
 }
 
@@ -243,38 +298,9 @@ impl Tray for TrayApp {
         ];
 
         for portal in view.config.portals() {
-            let label = view.portal_label(&portal.host, &portal.name);
-            let enabled = view.portal_enabled(&portal.host, !portal.gateways.is_empty());
-            if portal.gateways.is_empty() {
-                items.push(connect_item(
-                    &self.commands,
-                    label,
-                    enabled,
-                    &portal.host,
-                    None,
-                ));
-                continue;
-            }
-            let mut submenu = vec![connect_item(
-                &self.commands,
-                view.gateway_label(&portal.host, None),
-                view.gateway_enabled(&portal.host, None),
-                &portal.host,
-                None,
-            )];
-            for gateway in &portal.gateways {
-                submenu.push(connect_item(
-                    &self.commands,
-                    view.gateway_label(&portal.host, Some(gateway)),
-                    view.gateway_enabled(&portal.host, Some(gateway)),
-                    &portal.host,
-                    Some(gateway.clone()),
-                ));
-            }
             items.push(MenuItem::SubMenu(SubMenu {
-                label,
-                enabled,
-                submenu,
+                label: view.portal_label(&portal.host, &portal.name),
+                submenu: self.portal_menu(&view, &portal.host),
                 ..Default::default()
             }));
         }
@@ -310,6 +336,51 @@ impl Tray for TrayApp {
     }
 }
 
+impl TrayApp {
+    fn gateway_item(&self, view: &View, host: &str, gateway: Option<&str>) -> MenuItem<Self> {
+        connect_item(
+            &self.commands,
+            view.gateway_label(host, gateway),
+            view.gateway_enabled(host, gateway),
+            host,
+            gateway.map(str::to_owned),
+        )
+    }
+
+    fn portal_menu(&self, view: &View, host: &str) -> Vec<MenuItem<Self>> {
+        let mut submenu = vec![self.gateway_item(view, host, None)];
+        for gateway in view.recent_gateways(host) {
+            submenu.push(self.gateway_item(view, host, Some(gateway)));
+        }
+
+        let fetched = view.fetched_gateways.for_portal(host);
+        if !fetched.is_empty() {
+            submenu.push(MenuItem::SubMenu(SubMenu {
+                label: "All gateways".to_owned(),
+                submenu: fetched
+                    .iter()
+                    .map(|gateway| self.gateway_item(view, host, Some(&gateway.address)))
+                    .collect(),
+                ..Default::default()
+            }));
+        }
+
+        let commands = self.commands.clone();
+        let portal = host.to_owned();
+        submenu.push(MenuItem::Standard(StandardItem {
+            label: view.fetch_label(host).to_owned(),
+            enabled: !view.fetching(host),
+            activate: Box::new(move |_| {
+                let _ = commands.send(TrayCommand::FetchGateways {
+                    portal: portal.clone(),
+                });
+            }),
+            ..Default::default()
+        }));
+        submenu
+    }
+}
+
 fn connect_item(
     commands: &UnboundedSender<TrayCommand>,
     label: String,
@@ -336,12 +407,12 @@ fn connect_item(
 mod tests {
     use super::*;
     use crate::config::Portal;
+    use crate::gateways::Gateway;
 
-    fn portal(name: &str, host: &str, gateways: &[&str]) -> Portal {
+    fn portal(name: &str, host: &str) -> Portal {
         Portal {
             name: name.to_owned(),
             host: host.to_owned(),
-            gateways: gateways.iter().map(|gw| (*gw).to_owned()).collect(),
         }
     }
 
@@ -349,24 +420,36 @@ mod tests {
         state: VpnState,
         active_portal: &str,
         active_gateway: &str,
-        last: &[(&str, &str)],
+        recent: &[(&str, &str)],
     ) -> View {
-        let mut remembered = LastGateways::default();
-        for (host, gateway) in last {
-            remembered.set(host, gateway);
+        let mut recent_gateways = RecentGateways::default();
+        for (host, gateway) in recent {
+            recent_gateways.record(host, gateway);
         }
+        let mut fetched_gateways = FetchedGateways::default();
+        fetched_gateways.replace(
+            "portal.example.com",
+            vec![
+                Gateway {
+                    label: "Frankfurt".to_owned(),
+                    address: "fra.gw.example.com".to_owned(),
+                },
+                Gateway {
+                    label: "US East".to_owned(),
+                    address: "use.gw.example.com".to_owned(),
+                },
+            ],
+        );
         View {
             state,
             active_portal: active_portal.to_owned(),
             active_gateway: active_gateway.to_owned(),
-            remembered_gateways: remembered,
+            recent_gateways,
+            fetched_gateways,
+            fetching: HashSet::new(),
             config: PortalConfig::new(vec![
-                portal(
-                    "Work VPN",
-                    "portal.example.com",
-                    &["EU-Frankfurt", "US-East"],
-                ),
-                portal("Secondary", "vpn2.example.com", &[]),
+                portal("Work VPN", "portal.example.com"),
+                portal("Secondary", "vpn2.example.com"),
             ]),
         }
     }
@@ -381,31 +464,27 @@ mod tests {
             view.portal_label("portal.example.com", "Work VPN"),
             "Connect — Work VPN"
         );
-        assert!(view.portal_enabled("portal.example.com", true));
         assert!(!view.disconnect_enabled());
         assert_eq!(
             view.gateway_label("portal.example.com", None),
-            "✓ Auto (fastest)"
+            "✓ Auto (portal priority)"
         );
         assert!(view.gateway_enabled("portal.example.com", None));
     }
 
     #[test]
-    fn connected_marks_the_portal_and_gateway() {
+    fn connected_marks_the_portal_and_gateway_by_its_fetched_name() {
         let view = make_view(
             VpnState::Connected,
             "portal.example.com",
-            "EU-Frankfurt",
+            "fra.gw.example.com",
             &[],
         );
         assert_eq!(
             view.title(),
-            "GlobalProtect — Connected Work VPN (EU-Frankfurt)"
+            "GlobalProtect — Connected Work VPN (Frankfurt)"
         );
-        assert_eq!(
-            view.status_label(),
-            "●  Connected:  Work VPN (EU-Frankfurt)"
-        );
+        assert_eq!(view.status_label(), "●  Connected:  Work VPN (Frankfurt)");
         assert_eq!(view.icon_name(), ICON_CONNECTED);
         assert_eq!(
             view.portal_label("portal.example.com", "Work VPN"),
@@ -417,23 +496,25 @@ mod tests {
         );
         assert_eq!(
             view.gateway_label("portal.example.com", None),
-            "Auto (fastest)"
+            "Auto (portal priority)"
         );
         assert_eq!(
-            view.gateway_label("portal.example.com", Some("EU-Frankfurt")),
-            "✓ EU-Frankfurt"
+            view.gateway_label("portal.example.com", Some("fra.gw.example.com")),
+            "✓ Frankfurt"
         );
         assert!(view.gateway_enabled("portal.example.com", None));
-        assert!(!view.gateway_enabled("portal.example.com", Some("EU-Frankfurt")));
+        assert!(!view.gateway_enabled("portal.example.com", Some("fra.gw.example.com")));
         assert!(view.disconnect_enabled());
     }
 
     #[test]
-    fn connected_portal_with_gateways_stays_sensitive() {
-        let view = make_view(VpnState::Connected, "portal.example.com", "", &[]);
-        assert!(view.portal_enabled("portal.example.com", true));
-        let view = make_view(VpnState::Disconnected, "portal.example.com", "", &[]);
-        assert!(view.portal_enabled("portal.example.com", false));
+    fn unknown_gateways_show_as_stored() {
+        let view = make_view(VpnState::Connected, "portal.example.com", "EU Gateway", &[]);
+        assert_eq!(view.status_label(), "●  Connected:  Work VPN (EU Gateway)");
+        assert_eq!(
+            view.gateway_label("portal.example.com", Some("EU Gateway")),
+            "✓ EU Gateway"
+        );
     }
 
     #[test]
@@ -465,12 +546,15 @@ mod tests {
         let view = make_view(
             VpnState::Connected,
             "portal.example.com",
-            "EU-Frankfurt",
-            &[("vpn2.example.com", ""), ("portal.example.com", "US-East")],
+            "fra.gw.example.com",
+            &[
+                ("vpn2.example.com", ""),
+                ("portal.example.com", "use.gw.example.com"),
+            ],
         );
         assert_eq!(
             view.gateway_label("vpn2.example.com", None),
-            "✓ Auto (fastest)"
+            "✓ Auto (portal priority)"
         );
         assert!(view.gateway_enabled("vpn2.example.com", None));
     }
@@ -480,14 +564,60 @@ mod tests {
         let view = make_view(
             VpnState::Connected,
             "portal.example.com",
-            "EU-Frankfurt",
-            &[("portal.example.com", "US-East")],
+            "fra.gw.example.com",
+            &[("portal.example.com", "use.gw.example.com")],
         );
         assert_eq!(
-            view.gateway_label("portal.example.com", Some("US-East")),
-            "US-East"
+            view.gateway_label("portal.example.com", Some("use.gw.example.com")),
+            "US East"
         );
-        assert!(view.gateway_enabled("portal.example.com", Some("US-East")));
+        assert!(view.gateway_enabled("portal.example.com", Some("use.gw.example.com")));
+    }
+
+    #[test]
+    fn shows_at_most_four_recent_gateways_without_auto() {
+        let view = make_view(
+            VpnState::Disconnected,
+            "",
+            "",
+            &[
+                ("portal.example.com", "a"),
+                ("portal.example.com", "b"),
+                ("portal.example.com", ""),
+                ("portal.example.com", "c"),
+                ("portal.example.com", "d"),
+                ("portal.example.com", "e"),
+            ],
+        );
+        assert_eq!(
+            view.recent_gateways("portal.example.com"),
+            ["e", "d", "c", "b"]
+        );
+        assert!(view.recent_gateways("vpn2.example.com").is_empty());
+    }
+
+    #[test]
+    fn fetch_item_reflects_a_running_fetch() {
+        let mut view = make_view(VpnState::Disconnected, "", "", &[]);
+        assert_eq!(view.fetch_label("portal.example.com"), "Fetch gateways…");
+        view.fetching.insert("portal.example.com".to_owned());
+        assert_eq!(view.fetch_label("portal.example.com"), "Fetching gateways…");
+        assert!(view.fetching("portal.example.com"));
+        assert!(!view.fetching("vpn2.example.com"));
+    }
+
+    #[test]
+    fn start_fetching_refuses_a_second_fetch_for_the_same_portal() {
+        let (mut app, _commands) = TrayApp::new(
+            VpnState::Disconnected,
+            PortalConfig::new(vec![]),
+            Paths::resolve(None, |_| None),
+            String::new(),
+        );
+        assert!(app.start_fetching("portal.example.com"));
+        assert!(!app.start_fetching("portal.example.com"));
+        app.finish_fetching("portal.example.com");
+        assert!(app.start_fetching("portal.example.com"));
     }
 
     #[test]

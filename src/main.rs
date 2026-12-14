@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gp_tray::actions::Actions;
-use gp_tray::config;
+use gp_tray::config::{self, PortalConfig};
 use gp_tray::engine::Engine;
-use gp_tray::notify::{self, Flags};
+use gp_tray::gateways::{self, FetchError};
+use gp_tray::notify::{self, Flags, Notice};
 use gp_tray::paths::Paths;
 use gp_tray::tray::{TrayApp, TrayCommand, icon_theme_path};
-use ksni::TrayMethods;
-use tokio::sync::mpsc::unbounded_channel;
+use ksni::{Handle, TrayMethods};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -59,13 +60,18 @@ async fn run_tray() -> ExitCode {
         paths.clone(),
         config.clone(),
         flags,
-        notices,
+        notices.clone(),
     );
 
     let icon_theme_path = std::env::current_exe()
         .map(|exe| icon_theme_path(&exe))
         .unwrap_or_default();
-    let (app, mut commands) = TrayApp::new(engine.state(), config, paths.clone(), icon_theme_path);
+    let (app, mut commands) = TrayApp::new(
+        engine.state(),
+        config.clone(),
+        paths.clone(),
+        icon_theme_path,
+    );
     let handle = match app.assume_sni_available(true).spawn().await {
         Ok(handle) => handle,
         Err(error) => {
@@ -87,6 +93,9 @@ async fn run_tray() -> ExitCode {
             command = commands.recv() => match command {
                 None | Some(TrayCommand::Quit) => break,
                 Some(TrayCommand::Connect { portal, gateway }) => actions.connect(portal, gateway),
+                Some(TrayCommand::FetchGateways { portal }) => {
+                    fetch_gateways(&handle, &paths, &config, &notices, portal).await;
+                }
                 Some(TrayCommand::Disconnect) => actions.disconnect(),
                 Some(TrayCommand::OpenLog) => open_log(&paths.log_file),
             },
@@ -100,6 +109,34 @@ async fn run_tray() -> ExitCode {
     }
     handle.shutdown().await;
     ExitCode::SUCCESS
+}
+
+async fn fetch_gateways(
+    handle: &Handle<TrayApp>,
+    paths: &Paths,
+    config: &PortalConfig,
+    notices: &UnboundedSender<Notice>,
+    portal: String,
+) {
+    if handle.update(|app| app.start_fetching(&portal)).await != Some(true) {
+        return;
+    }
+    let (handle, paths, notices) = (handle.clone(), paths.clone(), notices.clone());
+    let portal_name = config.friendly(&portal);
+    tokio::spawn(async move {
+        let notice = match gateways::fetch(&paths, &portal).await {
+            Ok(count) => Notice::gateways_fetched(&portal_name, count),
+            Err(FetchError::AuthCancelled) => {
+                Notice::gateway_fetch_failed("Authentication was dismissed or failed.")
+            }
+            Err(FetchError::AuthTimedOut) => {
+                Notice::gateway_fetch_failed("Authentication did not complete in time.")
+            }
+            Err(FetchError::Failed(detail)) => Notice::gateway_fetch_failed(detail),
+        };
+        let _ = notices.send(notice);
+        handle.update(|app| app.finish_fetching(&portal)).await;
+    });
 }
 
 fn open_log(log_file: &Path) {

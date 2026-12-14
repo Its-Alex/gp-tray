@@ -7,7 +7,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/Its-Alex/gp-tray"
 license=('MIT')
 install=gp-tray.install
-depends=('polkit' 'globalprotect-openconnect' 'hicolor-icon-theme'
+depends=('polkit' 'globalprotect-openconnect' 'openconnect' 'hicolor-icon-theme'
          'iproute2' 'systemd' 'xdg-utils')
 makedepends=('rust' 'cargo')
 optdepends=('gnome-shell-extension-appindicator: tray icon on vanilla GNOME Shell')

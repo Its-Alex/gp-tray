@@ -24,8 +24,9 @@ Linux way". Packaged for Arch Linux on the
   from systemd's unit signals and netlink link events for `gp0`, so the icon
   changes the moment the tunnel does.
 - **Multiple portals and gateways** — one tunnel at a time, switched with one
-  click; gateways declared per portal appear in a submenu (*Auto (fastest)*
-  included), and the tray remembers your last choice.
+  click. Each portal's submenu offers *Auto (portal priority)*, your four most
+  recent gateways, *All gateways* and *Fetch gateways…*, which asks the portal
+  for its full gateway list (one SAML sign-in, no root, no tunnel change).
 - **Desktop notifications** — connected, unexpected drop, connect failure
   (with the real error line), authentication cancelled, and timeouts.
 - **No pkexec, no password prompts** — SAML runs unprivileged in your browser
@@ -89,17 +90,18 @@ sudo systemctl daemon-reload
 
 Portals live in `$XDG_CONFIG_HOME/gp-tray/portals.conf`
 (`~/.config/gp-tray/portals.conf`), one per line as
-`Friendly Name = hostname`, with optional gateways after `|`:
+`Friendly Name = hostname`:
 
 ```ini
-Work VPN      = portal.example.com | US-East, EU-Frankfurt
+Work VPN      = portal.example.com
 Secondary VPN = vpn2.example.com
 ```
 
 A commented template is created on first start. Lines starting with `#` are
-ignored, and `GP_PORTAL` injects an extra portal at runtime. Gateway names must
-match what the portal reports; portals without a gateway list connect with
-`--auto-gateway`. Restart the service after editing:
+ignored, and `GP_PORTAL` injects an extra portal at runtime. Gateways are not
+configured here: use *Fetch gateways…* in the portal's submenu, which stores
+the list in `~/.cache/gp-tray/gateways`. A `| gateway, …` suffix from older
+versions is ignored. Restart the service after editing:
 
 ```bash
 systemctl --user restart gp-tray.service

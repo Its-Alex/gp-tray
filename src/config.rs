@@ -5,12 +5,10 @@ use std::path::Path;
 
 const CONFIG_TEMPLATE: &str = "\
 # gp-tray portals — one per line:  Friendly Name = portal.hostname
-# Optionally declare gateways after '|' (comma-separated); they appear as a
-# submenu so you can pick one instead of the automatic fastest gateway:
-#   Friendly Name = portal.hostname | Gateway One, Gateway Two
+# Gateways are not listed here: use \"Fetch gateways…\" in each portal's menu.
 # Lines starting with '#' are ignored.
 #
-#Work VPN      = portal.example.com | US-East, EU-Frankfurt
+#Work VPN      = portal.example.com
 #Secondary VPN = vpn2.example.com
 ";
 
@@ -18,7 +16,6 @@ const CONFIG_TEMPLATE: &str = "\
 pub struct Portal {
     pub name: String,
     pub host: String,
-    pub gateways: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +60,6 @@ impl PortalConfig {
             Portal {
                 name: host.to_owned(),
                 host: host.to_owned(),
-                gateways: Vec::new(),
             },
         );
         Self::new(portals)
@@ -92,8 +88,8 @@ fn parse(text: &str) -> Vec<Portal> {
         let Some((name, rest)) = line.split_once('=') else {
             continue;
         };
-        let (host_part, gateway_part) = rest.split_once('|').unwrap_or((rest, ""));
-        let host = host_part.trim();
+        // A `| gateways` suffix was the old way to list gateways; it is ignored.
+        let host = rest.split_once('|').map_or(rest, |(host, _)| host).trim();
         if host.is_empty() {
             continue;
         }
@@ -105,12 +101,6 @@ fn parse(text: &str) -> Vec<Portal> {
                 name.to_owned()
             },
             host: host.to_owned(),
-            gateways: gateway_part
-                .split(',')
-                .map(str::trim)
-                .filter(|gateway| !gateway.is_empty())
-                .map(str::to_owned)
-                .collect(),
         });
     }
     portals
@@ -136,7 +126,6 @@ fn example_placeholders() -> Vec<Portal> {
     .map(|(name, host)| Portal {
         name: name.to_owned(),
         host: host.to_owned(),
-        gateways: Vec::new(),
     })
     .collect()
 }
@@ -146,11 +135,10 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn portal(name: &str, host: &str, gateways: &[&str]) -> Portal {
+    fn portal(name: &str, host: &str) -> Portal {
         Portal {
             name: name.to_owned(),
             host: host.to_owned(),
-            gateways: gateways.iter().map(|gw| (*gw).to_owned()).collect(),
         }
     }
 
@@ -162,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_names_hosts_and_gateways() {
+    fn parses_names_and_hosts_ignoring_legacy_gateways() {
         let text = "\
 # comment
 Work VPN      = portal.example.com | US-East, EU-Frankfurt
@@ -172,13 +160,9 @@ No Submenu=vpn3.example.com|
         assert_eq!(
             parse(text),
             vec![
-                portal(
-                    "Work VPN",
-                    "portal.example.com",
-                    &["US-East", "EU-Frankfurt"]
-                ),
-                portal("Secondary VPN", "vpn2.example.com", &[]),
-                portal("No Submenu", "vpn3.example.com", &[]),
+                portal("Work VPN", "portal.example.com"),
+                portal("Secondary VPN", "vpn2.example.com"),
+                portal("No Submenu", "vpn3.example.com"),
             ]
         );
     }
@@ -196,22 +180,18 @@ Only Gateways = | A, B
         assert_eq!(
             parse(text),
             vec![
-                portal("orphan.example.com", "orphan.example.com", &[]),
-                portal("empty.example.com", "empty.example.com", &[]),
+                portal("orphan.example.com", "orphan.example.com"),
+                portal("empty.example.com", "empty.example.com"),
             ]
         );
     }
 
     #[test]
-    fn name_falls_back_to_host_and_gateways_are_trimmed() {
+    fn name_falls_back_to_host() {
         let text = "  = portal.example.com |  A ,, B , \n";
         assert_eq!(
             parse(text),
-            vec![portal(
-                "portal.example.com",
-                "portal.example.com",
-                &["A", "B"]
-            )]
+            vec![portal("portal.example.com", "portal.example.com")]
         );
     }
 
@@ -219,7 +199,7 @@ Only Gateways = | A, B
     fn extra_equals_signs_stay_in_the_host() {
         assert_eq!(
             parse("Weird = host=a=b\n"),
-            vec![portal("Weird", "host=a=b", &[])]
+            vec![portal("Weird", "host=a=b")]
         );
     }
 
@@ -233,8 +213,8 @@ Only Gateways = | A, B
             assert_eq!(
                 config.portals(),
                 &[
-                    portal("Work VPN", "portal.example.com", &[]),
-                    portal("Secondary VPN", "vpn2.example.com", &[]),
+                    portal("Work VPN", "portal.example.com"),
+                    portal("Secondary VPN", "vpn2.example.com"),
                 ]
             );
         }
@@ -249,30 +229,30 @@ Only Gateways = | A, B
 
     #[test]
     fn gp_portal_override_is_prepended_once() {
-        let config = PortalConfig::new(vec![portal("Work", "vpn.example.com", &[])])
+        let config = PortalConfig::new(vec![portal("Work", "vpn.example.com")])
             .with_env_override(Some("extra.example.com"));
         assert_eq!(
             config.portals(),
             &[
-                portal("extra.example.com", "extra.example.com", &[]),
-                portal("Work", "vpn.example.com", &[]),
+                portal("extra.example.com", "extra.example.com"),
+                portal("Work", "vpn.example.com"),
             ]
         );
 
-        let config = PortalConfig::new(vec![portal("Work", "vpn.example.com", &[])])
+        let config = PortalConfig::new(vec![portal("Work", "vpn.example.com")])
             .with_env_override(Some("vpn.example.com"));
         assert_eq!(config.portals().len(), 1);
 
         let config =
-            PortalConfig::new(vec![portal("Work", "vpn.example.com", &[])]).with_env_override(None);
+            PortalConfig::new(vec![portal("Work", "vpn.example.com")]).with_env_override(None);
         assert_eq!(config.portals().len(), 1);
     }
 
     #[test]
     fn friendly_names_fall_back_to_the_host() {
         let config = PortalConfig::new(vec![
-            portal("Work VPN", "portal.example.com", &[]),
-            portal("Dup", "portal.example.com", &[]),
+            portal("Work VPN", "portal.example.com"),
+            portal("Dup", "portal.example.com"),
         ]);
         assert_eq!(config.friendly(""), "");
         assert_eq!(config.friendly("portal.example.com"), "Dup");

@@ -9,6 +9,7 @@ pub struct Paths {
     pub active_portal: PathBuf,
     pub active_gateway: PathBuf,
     pub last_gateways: PathBuf,
+    pub fetched_gateways: PathBuf,
 }
 
 impl Paths {
@@ -35,6 +36,7 @@ impl Paths {
             active_portal: cache_dir.join("active_portal"),
             active_gateway: cache_dir.join("active_gateway"),
             last_gateways: cache_dir.join("last_gateways"),
+            fetched_gateways: cache_dir.join("gateways"),
             config_dir,
             cache_dir,
         }
@@ -83,6 +85,10 @@ mod tests {
         assert_eq!(
             paths.last_gateways,
             PathBuf::from("/cache/gp-tray/last_gateways")
+        );
+        assert_eq!(
+            paths.fetched_gateways,
+            PathBuf::from("/cache/gp-tray/gateways")
         );
     }
 

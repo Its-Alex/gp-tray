@@ -97,6 +97,24 @@ impl Notice {
         }
     }
 
+    pub fn gateways_fetched(portal_name: &str, count: usize) -> Self {
+        Self {
+            title: "Gateways fetched".to_owned(),
+            body: format!("{portal_name}: {count} gateways"),
+            critical: false,
+            icon: NOTIFICATION_ICON,
+        }
+    }
+
+    pub fn gateway_fetch_failed(detail: impl Into<String>) -> Self {
+        Self {
+            title: "Fetching gateways failed".to_owned(),
+            body: detail.into(),
+            critical: true,
+            icon: NOTIFICATION_ICON_ERROR,
+        }
+    }
+
     pub fn connect_failed(detail: impl Into<String>) -> Self {
         Self {
             title: "VPN connection failed".to_owned(),

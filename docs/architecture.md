@@ -80,7 +80,8 @@ Details that matter:
    *queued*, the tray waits for the job to finish before removing its own
    copy — otherwise the credential could vanish before systemd read it.
 2. The gateway choice travels the same way in a second file. An empty value
-   means "let the server pick the fastest gateway".
+   means `--auto-gateway`: gpclient tries the portal's gateways in priority
+   order and keeps the first that accepts the session.
 3. The service command line is fixed in the installed unit file. The only
    inputs that cross the privilege boundary are the portal name (as the unit
    instance) and the two handoff files, and the root-side helper validates
@@ -97,6 +98,21 @@ routes and DNS", with a 15 second deadline before a hard kill.
 Switching portal, or switching gateway on the same portal, is a disconnect
 followed by a fresh connect. A new SAML round-trip is unavoidable because
 the cookie is single-use and scoped to one portal.
+
+## Fetching the gateway list
+
+gpclient never reports which gateways a portal offers, so *Fetch gateways…*
+asks the portal itself, entirely as the user: `gpauth` signs in, then
+`openconnect --protocol=gp --authenticate` reads the portal configuration
+with that cookie (`--usergroup=portal:prelogin-cookie`, secret on stdin) and
+logs every gateway as `Label (address) [priority N]`. No tunnel is created
+and the running one is untouched. openconnect's stdout, which carries a
+gateway session cookie, is discarded; its progress output goes to the
+connect log.
+
+The tray stores the list in `~/.cache/gp-tray/gateways` and connects to a
+picked gateway by **address**, which always passes the root helper's
+validation where some labels (`Australia West (Perth)**`) would not.
 
 Suspend is treated as a disconnect too (`Conflicts=sleep.target` +
 `Before=sleep.target` on the tunnel unit): a GlobalProtect session does not
@@ -166,8 +182,9 @@ one unit", answered once by an auditable rule instead of a prompt each time.
 | Handoff directory setup | `/usr/lib/tmpfiles.d/gp-tray.conf` |
 | State icons | `/usr/share/icons/hicolor/scalable/status/` |
 
-Per-user state lives in `~/.config/gp-tray/` (portals and gateways) and
-`~/.cache/gp-tray/` (log, active portal, remembered gateway choices).
+Per-user state lives in `~/.config/gp-tray/` (portals) and
+`~/.cache/gp-tray/` (log, active portal, recent gateway choices, fetched
+gateway lists).
 Tunnel logs go to the system journal: `journalctl -u 'gp-tray-tunnel@*'`.
 
 ## Where the code lives
@@ -179,9 +196,11 @@ The tray is a Rust crate; each module owns one concern:
 | [`src/engine.rs`](../src/engine.rs) | Event sources (systemd D-Bus signals, netlink link events, `gpauth` exit) merged into one `VpnState` stream |
 | [`src/tray.rs`](../src/tray.rs) | StatusNotifierItem icon, title and menu, rendered from that state |
 | [`src/actions.rs`](../src/actions.rs) | Connect (SAML, cookie handoff, `StartUnit`), disconnect, switch |
+| [`src/auth.rs`](../src/auth.rs) | Runs `gpauth` for a connect or a gateway fetch |
+| [`src/gateways.rs`](../src/gateways.rs) | *Fetch gateways…*: the openconnect listing, its parsing and the stored lists |
 | [`src/notify.rs`](../src/notify.rs) | Desktop notifications, suppression rules, the connect log and its error extraction |
 | [`src/systemd.rs`](../src/systemd.rs) | systemd manager client: units, jobs, failure properties, unit-name escaping |
-| [`src/config.rs`](../src/config.rs), [`src/state_files.rs`](../src/state_files.rs), [`src/paths.rs`](../src/paths.rs) | `portals.conf`, remembered gateways, XDG locations |
+| [`src/config.rs`](../src/config.rs), [`src/state_files.rs`](../src/state_files.rs), [`src/paths.rs`](../src/paths.rs) | `portals.conf`, recent gateways, XDG locations |
 
 Everything else:
 

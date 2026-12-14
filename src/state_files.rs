@@ -35,54 +35,84 @@ pub fn clear_active(paths: &Paths) {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LastGateways(Vec<(String, String)>);
+const REMEMBERED_PER_PORTAL: usize = 5;
 
-impl LastGateways {
+/// Gateways chosen per portal, most recent first; an empty entry stands for
+/// Auto. One line per portal: `host = latest, previous, ...`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecentGateways(Vec<(String, Vec<String>)>);
+
+impl RecentGateways {
     pub fn parse(text: &str) -> Self {
-        let mut last = Self::default();
+        let mut recent = Self::default();
         for line in text.lines() {
-            let Some((host, gateway)) = line.split_once('=') else {
+            let Some((host, gateways)) = line.split_once('=') else {
                 continue;
             };
-            last.set(host.trim(), gateway.trim());
+            let host = host.trim();
+            let gateways: Vec<String> = gateways
+                .split(',')
+                .map(|gateway| gateway.trim().to_owned())
+                .collect();
+            match recent.0.iter_mut().find(|(known, _)| known == host) {
+                Some(entry) => entry.1 = gateways,
+                None => recent.0.push((host.to_owned(), gateways)),
+            }
         }
-        last
+        recent
     }
 
-    pub fn get(&self, host: &str) -> &str {
-        self.0
+    pub fn last(&self, host: &str) -> &str {
+        self.entries(host).first().map(String::as_str).unwrap_or("")
+    }
+
+    pub fn recent(&self, host: &str) -> impl Iterator<Item = &str> {
+        self.entries(host)
             .iter()
-            .find(|(known, _)| known == host)
-            .map(|(_, gateway)| gateway.as_str())
-            .unwrap_or("")
+            .map(String::as_str)
+            .filter(|gateway| !gateway.is_empty())
     }
 
-    pub fn set(&mut self, host: &str, gateway: &str) {
-        match self.0.iter_mut().find(|(known, _)| known == host) {
-            Some(entry) => entry.1 = gateway.to_owned(),
-            None => self.0.push((host.to_owned(), gateway.to_owned())),
-        }
+    pub fn record(&mut self, host: &str, gateway: &str) {
+        let index = match self.0.iter().position(|(known, _)| known == host) {
+            Some(index) => index,
+            None => {
+                self.0.push((host.to_owned(), Vec::new()));
+                self.0.len() - 1
+            }
+        };
+        let gateways = &mut self.0[index].1;
+        gateways.retain(|known| known != gateway);
+        gateways.insert(0, gateway.to_owned());
+        gateways.truncate(REMEMBERED_PER_PORTAL);
     }
 
     pub fn render(&self) -> String {
         self.0
             .iter()
-            .map(|(host, gateway)| format!("{host} = {gateway}\n"))
+            .map(|(host, gateways)| format!("{host} = {}\n", gateways.join(", ")))
             .collect()
+    }
+
+    fn entries(&self, host: &str) -> &[String] {
+        self.0
+            .iter()
+            .find(|(known, _)| known == host)
+            .map(|(_, gateways)| gateways.as_slice())
+            .unwrap_or(&[])
     }
 }
 
-pub fn read_last_gateways(paths: &Paths) -> LastGateways {
+pub fn read_recent_gateways(paths: &Paths) -> RecentGateways {
     std::fs::read_to_string(&paths.last_gateways)
-        .map(|text| LastGateways::parse(&text))
+        .map(|text| RecentGateways::parse(&text))
         .unwrap_or_default()
 }
 
-pub fn write_last_gateway(paths: &Paths, portal: &str, gateway: Option<&str>) -> io::Result<()> {
-    let mut last = read_last_gateways(paths);
-    last.set(portal, gateway.unwrap_or(""));
-    std::fs::write(&paths.last_gateways, last.render())
+pub fn record_gateway(paths: &Paths, portal: &str, gateway: Option<&str>) -> io::Result<()> {
+    let mut recent = read_recent_gateways(paths);
+    recent.record(portal, gateway.unwrap_or(""));
+    std::fs::write(&paths.last_gateways, recent.render())
 }
 
 #[cfg(test)]
@@ -139,27 +169,52 @@ mod tests {
     }
 
     #[test]
-    fn last_gateways_parse_and_render_in_order() {
-        let parsed = LastGateways::parse(
+    fn legacy_single_gateway_lines_still_parse() {
+        let parsed = RecentGateways::parse(
             "a.example.com = GW1\n\nb.example.com = \nbroken line\na.example.com = GW2\n",
         );
-        assert_eq!(parsed.get("a.example.com"), "GW2");
-        assert_eq!(parsed.get("b.example.com"), "");
-        assert_eq!(parsed.get("absent.example.com"), "");
+        assert_eq!(parsed.last("a.example.com"), "GW2");
+        assert_eq!(parsed.last("b.example.com"), "");
+        assert_eq!(parsed.recent("b.example.com").count(), 0);
+        assert_eq!(parsed.last("absent.example.com"), "");
         assert_eq!(parsed.render(), "a.example.com = GW2\nb.example.com = \n");
     }
 
     #[test]
-    fn last_gateway_write_keeps_existing_order_and_appends_new() {
+    fn recording_moves_the_gateway_to_the_front_and_keeps_auto_as_empty() {
+        let mut recent = RecentGateways::default();
+        for gateway in ["a", "b", "", "c", "a"] {
+            recent.record("portal", gateway);
+        }
+        assert_eq!(recent.last("portal"), "a");
+        assert_eq!(recent.recent("portal").collect::<Vec<_>>(), ["a", "c", "b"]);
+        assert_eq!(recent.render(), "portal = a, c, , b\n");
+        assert_eq!(RecentGateways::parse(&recent.render()), recent);
+    }
+
+    #[test]
+    fn recording_forgets_the_oldest_beyond_five() {
+        let mut recent = RecentGateways::default();
+        for gateway in ["1", "2", "3", "4", "5", "6"] {
+            recent.record("portal", gateway);
+        }
+        assert_eq!(
+            recent.recent("portal").collect::<Vec<_>>(),
+            ["6", "5", "4", "3", "2"]
+        );
+    }
+
+    #[test]
+    fn record_gateway_keeps_portal_order_and_appends_new() {
         let paths = paths("last");
-        write_last_gateway(&paths, "a.example.com", Some("GW1")).unwrap();
-        write_last_gateway(&paths, "b.example.com", None).unwrap();
-        write_last_gateway(&paths, "a.example.com", Some("GW2")).unwrap();
+        record_gateway(&paths, "a.example.com", Some("GW1")).unwrap();
+        record_gateway(&paths, "b.example.com", None).unwrap();
+        record_gateway(&paths, "a.example.com", Some("GW2")).unwrap();
         assert_eq!(
             std::fs::read_to_string(&paths.last_gateways).unwrap(),
-            "a.example.com = GW2\nb.example.com = \n"
+            "a.example.com = GW2, GW1\nb.example.com = \n"
         );
-        assert_eq!(read_last_gateways(&paths).get("a.example.com"), "GW2");
+        assert_eq!(read_recent_gateways(&paths).last("a.example.com"), "GW2");
     }
 
     #[test]
@@ -167,6 +222,6 @@ mod tests {
         let paths = paths("missing");
         assert_eq!(read_active(&paths), "");
         assert_eq!(read_active_gateway(&paths), "");
-        assert_eq!(read_last_gateways(&paths), LastGateways::default());
+        assert_eq!(read_recent_gateways(&paths), RecentGateways::default());
     }
 }

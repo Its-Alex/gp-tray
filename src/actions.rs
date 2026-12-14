@@ -13,6 +13,7 @@ use tokio::time::Instant;
 use crate::auth::{AuthOutcome, run_auth};
 use crate::config::PortalConfig;
 use crate::engine::{Engine, VpnState};
+use crate::gateways;
 use crate::notify::{self, Flags, Notice};
 use crate::paths::Paths;
 use crate::state_files;
@@ -119,9 +120,12 @@ async fn connect(context: Context, portal: String, gateway: Option<String>) {
         let active = state_files::read_active(&context.paths);
         let active_gateway = state_files::read_active_gateway(&context.paths);
         if active != portal || active_gateway != gateway.clone().unwrap_or_default() {
+            let gateway_name = gateway
+                .as_deref()
+                .map(|gateway| gateways::display_name(&context.paths, &portal, gateway));
             context.notify(Notice::switching(
                 &context.config.friendly(&portal),
-                gateway.as_deref(),
+                gateway_name.as_deref(),
             ));
             context.flags.user_disconnect.store(true, Ordering::Relaxed);
             teardown().await;
@@ -274,7 +278,7 @@ async fn start_tunnel(
             })
         }
         Ok(systemd::JobResult::Done) => {
-            let _ = state_files::write_last_gateway(&context.paths, portal, gateway);
+            let _ = state_files::record_gateway(&context.paths, portal, gateway);
             Ok(())
         }
     }

@@ -11,12 +11,13 @@ For how these pieces fit together, see [architecture.md](architecture.md).
 
 | Program | Called by | Why | Package | Without it |
 |---|---|---|---|---|
-| `gpauth` | Tray, on connect | Performs the SAML sign-in in your browser, as you, and prints the single-use cookie | `globalprotect-openconnect` | Cannot authenticate; connect fails immediately |
+| `gpauth` | Tray, on connect and on *Fetch gateways…* | Performs the SAML sign-in in your browser, as you, and prints the single-use cookie | `globalprotect-openconnect` | Cannot authenticate; connect fails immediately |
 | `gpclient` | Tunnel unit (root) | Establishes the VPN tunnel from the cookie, on interface `gp0`, with the chosen or automatic gateway | `globalprotect-openconnect` | Tunnel unit fails at start |
+| `openconnect` | Tray, on *Fetch gateways…* | Reads the portal configuration with the `gpauth` cookie and lists every gateway, without root and without a tunnel | `openconnect` (already required by `globalprotect-openconnect`) | *Fetch gateways…* fails; connecting still works |
 | `xdg-open` | Tray, "View connect log" menu | Opens the log file in your default editor | `xdg-utils` | That menu entry does nothing |
 | `rm`, `cat`, `grep` | Tunnel unit and its helper | Delete the handoff files after start; read and validate the gateway choice | `coreutils`, `grep` (in `base`) | Always present on Arch |
 
-The tray itself runs no other program: it talks to systemd over D-Bus instead
+Besides these, the tray runs no other program: it talks to systemd over D-Bus instead
 of shelling out to `systemctl`, reads `gp0` from netlink instead of `ip`,
 escapes unit names itself instead of calling `systemd-escape`, and sends
 notifications over D-Bus instead of `notify-send`.
