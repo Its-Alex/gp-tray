@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod auth;
 pub mod config;
 pub mod engine;
 pub mod notify;
