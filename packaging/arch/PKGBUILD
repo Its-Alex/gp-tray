@@ -8,7 +8,8 @@ url="https://github.com/Its-Alex/gp-tray"
 license=('MIT')
 install=gp-tray.install
 depends=('polkit' 'globalprotect-openconnect' 'openconnect' 'hicolor-icon-theme'
-         'iproute2' 'systemd' 'xdg-utils')
+         'iproute2' 'systemd' 'xdg-utils'
+         'python-gobject' 'gtk4' 'libadwaita')
 makedepends=('rust' 'cargo')
 optdepends=('gnome-shell-extension-appindicator: tray icon on vanilla GNOME Shell')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

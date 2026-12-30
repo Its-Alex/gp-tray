@@ -116,15 +116,20 @@ pub async fn fetch(paths: &Paths, portal: &str) -> Result<usize, FetchError> {
         AuthOutcome::Finished {
             succeeded: true,
             cookie,
-        } => cookie,
+            username,
+        } => (cookie, username),
         AuthOutcome::Finished { .. } => return Err(FetchError::AuthCancelled),
         AuthOutcome::TimedOut => return Err(FetchError::AuthTimedOut),
         AuthOutcome::SpawnFailed(error) => {
             return Err(FetchError::Failed(format!("cannot run gpauth: {error}")));
         }
     };
-    let credential =
-        PortalCredential::from_auth_result(&auth_result).ok_or(FetchError::AuthCancelled)?;
+    let (secret, username) = auth_result;
+    let credential = match username {
+        Some(username) => PortalCredential::from_password(username, secret),
+        None => PortalCredential::from_auth_result(&secret),
+    }
+    .ok_or(FetchError::AuthCancelled)?;
 
     let output = list_with_openconnect(portal, &credential)
         .await
@@ -149,6 +154,21 @@ struct PortalCredential {
 }
 
 impl PortalCredential {
+    fn from_password(username: String, password: Vec<u8>) -> Option<Self> {
+        Some(Self {
+            username,
+            secret: String::from_utf8(password).ok()?,
+            secret_field: "",
+        })
+    }
+
+    fn usergroup(&self) -> String {
+        match self.secret_field {
+            "" => "portal".to_owned(),
+            field => format!("portal:{field}"),
+        }
+    }
+
     fn from_auth_result(auth_result: &[u8]) -> Option<Self> {
         let auth: Value = serde_json::from_slice(auth_result).ok()?;
         let success = auth.get("success")?;
@@ -181,7 +201,7 @@ async fn list_with_openconnect(
 ) -> Result<String, String> {
     let spawned = Command::new("openconnect")
         .arg("--protocol=gp")
-        .arg(format!("--usergroup=portal:{}", credential.secret_field))
+        .arg(format!("--usergroup={}", credential.usergroup()))
         .arg(format!("--user={}", credential.username))
         .args(["--passwd-on-stdin", "--authenticate", "--non-inter", "--"])
         .arg(portal)

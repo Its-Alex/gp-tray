@@ -35,6 +35,15 @@ Linux way". Packaged for Arch Linux on the
 - **Survives restarts** — the tunnel is supervised by systemd, so it stays up
   when the tray restarts, and is torn down cleanly on suspend.
 
+## Password portals
+
+`gpauth` only does SAML. When a portal offers username/password sign-in
+instead, gp-tray opens its own dialog and runs `gpclient` with
+`--passwd-on-stdin`. The username is remembered in
+`~/.cache/gp-tray/username`; the password is not stored, and reaches the tunnel
+unit as a single-use `0600` file in `/run/gp-tray`. One-time codes (MFA) are
+not supported yet.
+
 ## Requirements
 
 - [`gpclient` / `gpauth`](https://github.com/yuezk/GlobalProtect-openconnect#installation)
