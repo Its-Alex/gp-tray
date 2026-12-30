@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::time::Instant;
 
-use crate::auth::{AuthOutcome, run_auth, terminate};
+use crate::auth::{AuthOutcome, resolve_override, run_auth, terminate};
 use crate::paths::Paths;
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -131,7 +131,8 @@ pub async fn fetch(paths: &Paths, portal: &str) -> Result<usize, FetchError> {
     }
     .ok_or(FetchError::AuthCancelled)?;
 
-    let output = list_with_openconnect(portal, &credential)
+    let resolve = resolve_override(&paths.log_file, portal).await;
+    let output = list_with_openconnect(portal, &credential, resolve)
         .await
         .map_err(FetchError::Failed)?;
     log_listing(paths, &output);
@@ -198,9 +199,11 @@ impl PortalCredential {
 async fn list_with_openconnect(
     portal: &str,
     credential: &PortalCredential,
+    resolve: Option<String>,
 ) -> Result<String, String> {
     let spawned = Command::new("openconnect")
         .arg("--protocol=gp")
+        .args(resolve)
         .arg(format!("--usergroup={}", credential.usergroup()))
         .arg(format!("--user={}", credential.username))
         .args(["--passwd-on-stdin", "--authenticate", "--non-inter", "--"])
