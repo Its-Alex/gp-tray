@@ -13,6 +13,7 @@ For how these pieces fit together, see [architecture.md](architecture.md).
 |---|---|---|---|---|
 | `gpauth` | Tray, on connect and on *Fetch gateways…* | Performs the SAML sign-in in your browser, as you, and prints the single-use cookie | `globalprotect-openconnect` | Cannot authenticate; connect fails immediately |
 | `gpclient` | Tunnel unit (root) | Establishes the VPN tunnel from the cookie, on interface `gp0`, with the chosen or automatic gateway | `globalprotect-openconnect` | Tunnel unit fails at start |
+| `gp-tray-askpass` | Tray, on portals without SAML | Asks for username and password (Python, GTK 4, libadwaita) | `python-gobject`, `gtk4`, `libadwaita` | Password portals cannot sign in |
 | `openconnect` | Tray, on *Fetch gateways…* | Reads the portal configuration with the `gpauth` cookie and lists every gateway, without root and without a tunnel | `openconnect` (already required by `globalprotect-openconnect`) | *Fetch gateways…* fails; connecting still works |
 | `xdg-open` | Tray, "View connect log" menu | Opens the log file in your default editor | `xdg-utils` | That menu entry does nothing |
 | `rm`, `cat`, `grep` | Tunnel unit and its helper | Delete the handoff files after start; read and validate the gateway choice | `coreutils`, `grep` (in `base`) | Always present on Arch |
@@ -24,7 +25,8 @@ notifications over D-Bus instead of `notify-send`.
 
 ## Runtime: libraries
 
-The tray is a single statically linked Rust binary. It needs the C library
+The tray is a single statically linked Rust binary (only the password dialog
+uses Python and GTK). It needs the C library
 and a running D-Bus daemon, nothing else — no Python interpreter, GTK, or
 AppIndicator library.
 

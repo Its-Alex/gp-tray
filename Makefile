@@ -56,6 +56,7 @@ install: gp-tray.service gp-tray-tunnel@.service $(BIN)
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/gp-tray
 	install -Dm644 gp-tray.service $(DESTDIR)$(UNITDIR)/gp-tray.service
 	install -Dm755 libexec/gp-tray-tunnel $(DESTDIR)$(HELPERDIR)/gp-tray-tunnel
+	install -Dm755 libexec/gp-tray-askpass $(DESTDIR)$(HELPERDIR)/gp-tray-askpass
 	install -Dm644 gp-tray-tunnel@.service $(DESTDIR)$(SYSUNITDIR)/gp-tray-tunnel@.service
 	install -Dm644 polkit/50-gp-tray.rules $(DESTDIR)$(POLKITDIR)/50-gp-tray.rules
 	install -Dm644 tmpfiles.d/gp-tray.conf $(DESTDIR)$(TMPFILESDIR)/gp-tray.conf
@@ -81,6 +82,7 @@ uninstall:
 # System-side pieces needed by a per-user install (run as root)
 install-privileged: gp-tray-tunnel@.service
 	install -Dm755 libexec/gp-tray-tunnel $(DESTDIR)$(HELPERDIR)/gp-tray-tunnel
+	install -Dm755 libexec/gp-tray-askpass $(DESTDIR)$(HELPERDIR)/gp-tray-askpass
 	install -Dm644 gp-tray-tunnel@.service $(DESTDIR)$(SYSUNITDIR)/gp-tray-tunnel@.service
 	install -Dm644 polkit/50-gp-tray.rules $(DESTDIR)$(POLKITDIR)/50-gp-tray.rules
 	install -Dm644 tmpfiles.d/gp-tray.conf $(DESTDIR)$(TMPFILESDIR)/gp-tray.conf

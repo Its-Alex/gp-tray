@@ -18,9 +18,10 @@ Type=exec
 # helper consumes them from $CREDENTIALS_DIRECTORY.
 LoadCredential=cookie:/run/gp-tray/cookie
 LoadCredential=gateway:/run/gp-tray/gateway
+LoadCredential=user:/run/gp-tray/user
 ExecStart=@HELPERDIR@/gp-tray-tunnel %I
 # The handoff files are single-use: drop them as soon as we started.
-ExecStartPost=/usr/bin/rm -f /run/gp-tray/cookie /run/gp-tray/gateway
+ExecStartPost=/usr/bin/rm -f /run/gp-tray/cookie /run/gp-tray/gateway /run/gp-tray/user
 # openconnect treats SIGINT as "log out and clean up" (routes, resolv.conf).
 KillSignal=SIGINT
 TimeoutStopSec=15

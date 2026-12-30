@@ -1,0 +1,67 @@
+#!/usr/bin/python3
+"""Username/password dialog for password portals: prints both on stdout."""
+import os
+import sys
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
+
+portal = sys.argv[1]
+cache = os.path.join(GLib.get_user_cache_dir(), "gp-tray", "username")
+result = []
+
+
+def activate(app):
+    try:
+        with open(cache, encoding="utf-8") as file:
+            last = file.read().strip()
+    except OSError:
+        last = ""
+    user = Adw.EntryRow(title="Username", text=last)
+    password = Adw.PasswordEntryRow(title="Password")
+    rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+    rows.add_css_class("boxed-list")
+    rows.append(user)
+    rows.append(password)
+
+    cancel = Gtk.Button(label="Cancel")
+    connect = Gtk.Button(label="Connect")
+    connect.add_css_class("suggested-action")
+    header = Adw.HeaderBar(show_end_title_buttons=False)
+    header.pack_start(cancel)
+    header.pack_end(connect)
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                  margin_top=12, margin_bottom=18, margin_start=18, margin_end=18)
+    box.append(Gtk.Label(label=portal, wrap=True))
+    box.append(rows)
+    view = Adw.ToolbarView(content=box)
+    view.add_top_bar(header)
+    window = Adw.ApplicationWindow(application=app, content=view, default_width=400,
+                                   title="GlobalProtect sign-in")
+
+    def submit(*_):
+        if user.get_text() and password.get_text():
+            result.extend([user.get_text(), password.get_text()])
+            window.close()
+
+    connect.connect("clicked", submit)
+    cancel.connect("clicked", lambda *_: window.close())
+    user.connect("entry-activated", lambda *_: password.grab_focus())
+    password.connect("entry-activated", submit)
+    window.present()
+    (password if last else user).grab_focus()
+
+
+app = Adw.Application(application_id="io.github.gp_tray.askpass")
+app.connect("activate", activate)
+app.run([])
+if not result:
+    sys.exit(1)
+os.makedirs(os.path.dirname(cache), exist_ok=True)
+with open(cache, "w", encoding="utf-8") as file:
+    file.write(result[0])
+print(*result, sep="\n")

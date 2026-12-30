@@ -38,5 +38,14 @@ else
     set -- --auto-gateway -- "$portal"
 fi
 
-exec /usr/bin/gpclient connect --cookie-on-stdin --interface gp0 "$@" \
+# A username means a password portal: the "cookie" credential is the password.
+# `--user=` keeps a name starting with '-' from being read as an option.
+user=$(cat "$CREDENTIALS_DIRECTORY/user" 2>/dev/null || true)
+if [ -n "$user" ]; then
+    set -- --user="$user" --passwd-on-stdin "$@"
+else
+    set -- --cookie-on-stdin "$@"
+fi
+
+exec /usr/bin/gpclient connect --interface gp0 "$@" \
     < "$CREDENTIALS_DIRECTORY/cookie"

@@ -21,6 +21,7 @@ use crate::systemd;
 
 const COOKIE_FILE: &str = "/run/gp-tray/cookie";
 const GATEWAY_FILE: &str = "/run/gp-tray/gateway";
+const USER_FILE: &str = "/run/gp-tray/user";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(30);
 const START_UNIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -167,14 +168,18 @@ async fn authenticate_and_start(context: &Context, portal: String, gateway: Opti
         .user_disconnect
         .store(false, Ordering::Relaxed);
     context.flags.notified_fail.store(false, Ordering::Relaxed);
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut deadline = Instant::now() + CONNECT_TIMEOUT;
 
     let authenticating = Authenticating::start(&context.engine);
     let outcome = run_auth(&context.paths.log_file, &portal, deadline).await;
     drop(authenticating);
 
-    let (succeeded, cookie) = match outcome {
-        AuthOutcome::Finished { succeeded, cookie } => (succeeded, cookie),
+    let (succeeded, cookie, username) = match outcome {
+        AuthOutcome::Finished {
+            succeeded,
+            cookie,
+            username,
+        } => (succeeded, cookie, username),
         AuthOutcome::TimedOut => {
             context.notify_failure(Notice::auth_timed_out());
             context.clear_active();
@@ -199,7 +204,13 @@ async fn authenticate_and_start(context: &Context, portal: String, gateway: Opti
         return;
     }
 
-    if let Err(detail) = start_tunnel(context, &portal, gateway.as_deref(), &cookie).await {
+    // Time spent typing a password does not count against the tunnel.
+    if username.is_some() {
+        deadline = Instant::now() + CONNECT_TIMEOUT;
+    }
+    let username = username.unwrap_or_default();
+    let started = start_tunnel(context, &portal, gateway.as_deref(), &cookie, &username).await;
+    if let Err(detail) = started {
         context.notify_failure(Notice::connect_failed(detail));
         context.clear_active();
         return;
@@ -230,6 +241,7 @@ async fn start_tunnel(
     portal: &str,
     gateway: Option<&str>,
     cookie: &[u8],
+    username: &str,
 ) -> Result<(), String> {
     write_handoff(
         Path::new(COOKIE_FILE),
@@ -237,6 +249,8 @@ async fn start_tunnel(
         cookie,
         gateway,
     )?;
+    let _ = std::fs::remove_file(USER_FILE);
+    write_exclusive(Path::new(USER_FILE), username.as_bytes())?;
 
     let unit = systemd::unit_name(portal);
     let connection = match systemd::connect().await {
@@ -395,7 +409,7 @@ fn write_exclusive(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 fn remove_handoff() {
-    for path in [COOKIE_FILE, GATEWAY_FILE] {
+    for path in [COOKIE_FILE, GATEWAY_FILE, USER_FILE] {
         let _ = std::fs::remove_file(path);
     }
 }
